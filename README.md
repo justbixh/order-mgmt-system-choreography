@@ -79,7 +79,7 @@ Seed products: `SKU-LAPTOP` (10), `SKU-PHONE` (25), `SKU-HEADPHONES` (100), `SKU
 
 ## 2. Architecture
 
-> Prefer pictures? Open [`docs/order-flow.html`](docs/order-flow.html) in a browser for diagrams of the architecture, the happy path, failure compensation and the outbox plumbing.
+> Prefer pictures? Open [`docs/order-flow.html`](docs/order-flow.html) in a browser for diagrams of the architecture, the happy path, failure compensation and the outbox plumbing. For a step-by-step animation of one order being created, open [`docs/order-animation.html`](docs/order-animation.html).
 
 ```
             REST                      order-events                       inventory-events                   payment-events

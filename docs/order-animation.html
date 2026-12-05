@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How an order is created (animation)</title>
+<style>
+/* Same colour tokens as order-flow.html so the two pages look like one set. */
+:root {
+  --bg: #f4f6f9; --surface: #ffffff; --fg: #141a23; --muted: #5a6575; --line: #d8dee8;
+  --order: #2764e0; --inv: #0f8a69; --pay: #b86e00; --notif: #7d49d1; --bad: #c4402b;
+  --font-body: "Inter", system-ui, sans-serif;
+  --font-mono: ui-monospace, "IBM Plex Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0e1218; --surface: #161b23; --fg: #e8ecf2; --muted: #9aa5b5; --line: #2a313c;
+    --order: #6e9cff; --inv: #3fc9a3; --pay: #eaaa3f; --notif: #b595f3; --bad: #f0806d; color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.6 var(--font-body); padding: 40px 16px 64px; }
+main { max-width: 1040px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+h1 { margin: 0; font-size: clamp(28px, 5vw, 40px); line-height: 1.2; letter-spacing: -0.02em; }
+p { margin: 0; max-width: 68ch; }
+.muted { color: var(--muted); }
+a { color: var(--order); }
+code { font-family: var(--font-mono); font-size: 0.9em; }
+
+.stage { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px; overflow-x: auto; }
+.stage svg { display: block; width: 100%; min-width: 760px; height: auto; }
+
+svg text { font-family: var(--font-body); fill: var(--fg); font-size: 12px; }
+svg .ttl { font-weight: 700; font-size: 14px; }
+svg .sub { fill: var(--muted); font-size: 11px; }
+svg .mono { font-family: var(--font-mono); }
+svg .ev { font: 600 12px var(--font-mono); paint-order: stroke; stroke: var(--surface); stroke-width: 5px; stroke-linejoin: round; }
+.o { --c: var(--order); } .i { --c: var(--inv); } .p { --c: var(--pay); } .n { --c: var(--notif); } .m { --c: var(--muted); }
+svg .box { fill: color-mix(in srgb, var(--c) 7%, var(--surface)); stroke: color-mix(in srgb, var(--c) 55%, var(--surface)); stroke-width: 1.5; transition: stroke-width .25s, fill .25s, stroke .25s; }
+svg .inner { fill: var(--surface); stroke: var(--line); stroke-width: 1.5; transition: stroke .25s, fill .25s; }
+svg .on .box { stroke: var(--c); stroke-width: 3; fill: color-mix(in srgb, var(--c) 16%, var(--surface)); }
+svg .hot .inner { stroke: var(--c); fill: color-mix(in srgb, var(--c) 12%, var(--surface)); }
+svg .val { font: 600 11px var(--font-mono); fill: var(--fg); }
+svg .wire { fill: none; stroke: var(--line); stroke-width: 1.5; marker-end: url(#ah); }
+svg .tx { fill: none; stroke: var(--order); stroke-width: 2; stroke-dasharray: 6 4; opacity: 0; transition: opacity .3s; }
+svg .tx.show, svg .txl.show { opacity: 1; }
+svg .txl { fill: var(--order); font-weight: 700; font-size: 11px; opacity: 0; transition: opacity .3s; }
+svg #pkt { opacity: 0; }
+
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 6px; min-height: 120px; }
+.panel .step { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.panel h2 { margin: 0; font-size: 20px; line-height: 1.25; }
+.panel p { color: var(--muted); }
+.panel p code { color: var(--fg); }
+.bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+button { font: inherit; font-weight: 600; color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 16px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--order); color: var(--order); }
+button:disabled { opacity: .4; cursor: default; }
+button.primary { background: var(--order); border-color: var(--order); color: var(--surface); }
+button.primary:hover:not(:disabled) { color: var(--surface); filter: brightness(1.1); }
+.dots { display: flex; gap: 6px; margin-left: auto; }
+.dots i { width: 10px; height: 10px; border-radius: 50%; background: var(--line); cursor: pointer; }
+.dots i.done { background: color-mix(in srgb, var(--order) 45%, var(--surface)); }
+.dots i.cur { background: var(--order); outline: 2px solid color-mix(in srgb, var(--order) 35%, transparent); outline-offset: 2px; }
+button:focus-visible, .dots i:focus-visible { outline: 2px solid var(--order); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<main>
+  <header style="display:flex;flex-direction:column;gap:8px">
+    <h1>How an order is created</h1>
+    <p class="muted">One <code>POST /orders</code>, followed through the four services. Watch the dot: it is an event travelling through Kafka. No service ever calls another one. <a href="order-flow.html">Static diagrams</a></p>
+  </header>
+
+  <div class="stage">
+    <svg id="svg" viewBox="0 0 960 340" role="img" aria-label="Animated diagram of an order moving from the client through Order, Kafka, Inventory, Payment and Notification.">
+      <defs>
+        <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker>
+      </defs>
+
+      <!-- static wires (faint); the dot travels along the same paths -->
+      <path id="w-post" class="wire" d="M112,180 H200"/>
+      <path id="w-resp" class="wire" d="M200,210 H112"/>
+      <path id="w-pub"  class="wire" d="M414,194 H468 V118 H506"/>
+      <path id="w-n"    class="wire" d="M644,108 H676 V88 H730"/>
+      <path id="w-a"    class="wire" d="M644,130 H664 V166 H730"/>
+      <path id="w-b"    class="wire" d="M730,190 H700 V194 H644"/>
+      <path id="w-c"    class="wire" d="M644,172 H680 V256 H730"/>
+      <path id="w-d"    class="wire" d="M730,280 H696 V262 H644"/>
+      <path id="w-q"    class="wire" d="M506,240 H448 V122 H414"/>
+
+      <!-- Client -->
+      <g id="n-client" class="m">
+        <rect class="box" x="16" y="140" width="96" height="100" rx="10"/>
+        <text class="ttl" x="64" y="164" text-anchor="middle">Client</text>
+        <text id="v-client" class="val" x="64" y="200" text-anchor="middle"></text>
+      </g>
+
+      <!-- Order service -->
+      <g id="n-order" class="o">
+        <rect class="box" x="200" y="50" width="230" height="260" rx="10"/>
+        <text class="ttl" x="215" y="72">Order Service</text>
+        <text class="sub" x="215" y="88">orders DB</text>
+        <g id="h-orders"><rect class="inner" x="216" y="96" width="198" height="52" rx="6"/>
+          <text class="sub" x="228" y="114">table: orders</text><text id="v-ord" class="val" x="228" y="136"></text></g>
+        <g id="h-outbox"><rect class="inner" x="216" y="168" width="198" height="52" rx="6"/>
+          <text class="sub" x="228" y="186">table: outbox + publisher</text><text id="v-outbox" class="val" x="228" y="208"></text></g>
+        <rect id="tx" class="tx" x="210" y="92" width="210" height="132" rx="8"/>
+        <text id="txl" class="txl" x="215" y="244">one DB transaction: both rows or neither</text>
+      </g>
+
+      <!-- Kafka -->
+      <g id="n-kafka" class="m">
+        <rect class="box" x="490" y="50" width="170" height="260" rx="10"/>
+        <text class="ttl" x="505" y="72">Kafka</text>
+        <g id="h-oe" class="o"><rect class="inner" x="506" y="96" width="138" height="44" rx="6"/>
+          <text class="sub" x="516" y="112">order-events</text><text id="v-oe" class="val" x="516" y="130"></text></g>
+        <g id="h-ie" class="i"><rect class="inner" x="506" y="160" width="138" height="44" rx="6"/>
+          <text class="sub" x="516" y="176">inventory-events</text><text id="v-ie" class="val" x="516" y="194"></text></g>
+        <g id="h-pe" class="p"><rect class="inner" x="506" y="224" width="138" height="44" rx="6"/>
+          <text class="sub" x="516" y="240">payment-events</text><text id="v-pe" class="val" x="516" y="258"></text></g>
+      </g>
+
+      <!-- Notification / Inventory / Payment -->
+      <g id="n-notif" class="n">
+        <rect class="box" x="730" y="50" width="214" height="76" rx="10"/>
+        <text class="ttl" x="745" y="72">Notification Service</text>
+        <text id="v-notif" class="val" x="745" y="108"></text>
+      </g>
+      <g id="n-inv" class="i">
+        <rect class="box" x="730" y="140" width="214" height="76" rx="10"/>
+        <text class="ttl" x="745" y="162">Inventory Service</text>
+        <text id="v-inv" class="val" x="745" y="200"></text>
+      </g>
+      <g id="n-pay" class="p">
+        <rect class="box" x="730" y="230" width="214" height="76" rx="10"/>
+        <text class="ttl" x="745" y="252">Payment Service</text>
+        <text id="v-pay" class="val" x="745" y="290"></text>
+      </g>
+
+      <!-- travelling event -->
+      <g id="pkt"><circle r="8" id="pkt-dot"/><text id="pkt-lbl" class="ev" y="-14" text-anchor="middle"></text></g>
+    </svg>
+  </div>
+
+  <div class="panel" aria-live="polite">
+    <span class="step" id="p-step"></span>
+    <h2 id="p-title"></h2>
+    <p id="p-text"></p>
+  </div>
+
+  <div class="bar">
+    <button id="b-back">Back</button>
+    <button id="b-play" class="primary">Play</button>
+    <button id="b-next">Next</button>
+    <button id="b-restart">Restart</button>
+    <div class="dots" id="dots" aria-hidden="true"></div>
+  </div>
+  <p class="muted" style="font-size:13px">Keys: <code>Space</code> play/pause, <code>←</code> <code>→</code> step. Each step has the same shape as the code: save + outbox in one transaction, publish later, every consumer reacts to a fact it heard.</p>
+</main>
+
+<script>
+// Each step lists the nodes to highlight, the event dots to send, and the *changes* to the
+// visible state (so any step can be rendered from scratch by replaying 0..i: that is what Back does).
+const COLOR = { o: 'var(--order)', i: 'var(--inv)', p: 'var(--pay)', n: 'var(--notif)', m: 'var(--muted)' };
+const STEPS = [
+  { t: 'A customer wants to buy something',
+    d: 'Everything starts with a plain HTTP request. Press Play (or Next) and follow the dot.',
+    hl: ['n-client'], s: { client: 'ready', ord: '(no order yet)', outbox: '(empty)', oe: '', ie: '', pe: '', inv: 'idle', pay: 'idle', notif: 'idle' } },
+  { t: 'POST /orders reaches the Order Service',
+    d: 'The client sends items, currency and a payment token. If it also sends an <code>Idempotency-Key</code> that was already used, the existing order is returned and nothing below happens again.',
+    hl: ['n-client', 'n-order'], dots: [{ w: 'w-post', l: 'POST /orders', c: 'm' }], s: { client: 'waiting…' } },
+  { t: 'Save the order and queue the event, together',
+    d: 'Order writes the order as <code>PENDING</code> and an <code>OrderCreated</code> row into its <em>outbox</em> table in one transaction. Nothing is sent to Kafka yet, so a crash here cannot leave an order without its event, or an event without its order.',
+    hl: ['n-order'], hot: ['h-orders', 'h-outbox'], tx: true, s: { ord: '#1042 · PENDING', outbox: 'OrderCreated · waiting' } },
+  { t: 'The client gets its answer right away',
+    d: '<code>201 Created</code> with status <code>PENDING</code>. The rest of the saga is asynchronous; the client can poll <code>GET /orders/{id}</code> to watch the status change.',
+    hl: ['n-order', 'n-client'], dots: [{ w: 'w-resp', l: '201 · PENDING', c: 'm' }], s: { client: '201 · PENDING' } },
+  { t: 'The outbox publisher sends OrderCreated to Kafka',
+    d: 'A scheduled poller reads unsent outbox rows (<code>FOR UPDATE SKIP LOCKED</code>), publishes them to <code>order-events</code> keyed by order id, then marks them sent.',
+    hl: ['n-order', 'n-kafka'], hot: ['h-outbox', 'h-oe'], dots: [{ w: 'w-pub', l: 'OrderCreated', c: 'o' }], s: { outbox: 'OrderCreated · sent ✓', oe: 'OrderCreated' } },
+  { t: 'Inventory hears it and reserves stock',
+    d: 'Order never called Inventory. Inventory just subscribes to <code>order-events</code>. Its idempotency check (<code>processed_events</code>) means a redelivered event is ignored.',
+    hl: ['n-kafka', 'n-inv'], hot: ['h-oe'], dots: [{ w: 'w-a', l: 'OrderCreated', c: 'o' }], s: { inv: 'stock reserved' } },
+  { t: 'Inventory announces what happened',
+    d: 'It records <code>InventoryReserved</code> in its own outbox and the publisher puts it on <code>inventory-events</code>. A past-tense fact, not a command to Payment. (Out of stock would publish <code>InventoryReservationFailed</code> instead.)',
+    hl: ['n-inv', 'n-kafka'], hot: ['h-ie'], dots: [{ w: 'w-b', l: 'InventoryReserved', c: 'i' }], s: { ie: 'InventoryReserved' } },
+  { t: 'Payment hears it and charges the card',
+    d: 'Payment reacts to <code>InventoryReserved</code>. The mock gateway decides by the order\'s payment token: <code>tok_success</code> succeeds.',
+    hl: ['n-kafka', 'n-pay'], hot: ['h-ie'], dots: [{ w: 'w-c', l: 'InventoryReserved', c: 'i' }], s: { pay: 'charging…' } },
+  { t: 'Payment announces the result',
+    d: '<code>PaymentSucceeded</code> goes to <code>payment-events</code>. A decline would be <code>PaymentFailed</code>: a normal business outcome, also an event.',
+    hl: ['n-pay', 'n-kafka'], hot: ['h-pe'], dots: [{ w: 'w-d', l: 'PaymentSucceeded', c: 'p' }], s: { pay: 'charged ✓', pe: 'PaymentSucceeded' } },
+  { t: 'Order confirms itself',
+    d: 'Order listens to <code>payment-events</code> too, marks the order <code>CONFIRMED</code> and queues <code>OrderConfirmed</code> in the same transaction. Inventory also hears <code>PaymentSucceeded</code> and makes its reservation permanent.',
+    hl: ['n-kafka', 'n-order'], hot: ['h-pe', 'h-orders', 'h-outbox'], dots: [{ w: 'w-q', l: 'PaymentSucceeded', c: 'p' }], s: { ord: '#1042 · CONFIRMED', outbox: 'OrderConfirmed · waiting', inv: 'reservation final ✓' } },
+  { t: 'OrderConfirmed is published',
+    d: 'Same outbox mechanism as step 5.',
+    hl: ['n-order', 'n-kafka'], hot: ['h-outbox', 'h-oe'], dots: [{ w: 'w-pub', l: 'OrderConfirmed', c: 'o' }], s: { outbox: 'OrderConfirmed · sent ✓', oe: 'OrderConfirmed' } },
+  { t: 'Notification tells the customer',
+    d: 'Notification only cares about <code>OrderConfirmed</code> and <code>OrderCancelled</code>. It logs the confirmation message. Done: four services cooperated and none of them was in charge.',
+    hl: ['n-kafka', 'n-notif'], hot: ['h-oe'], dots: [{ w: 'w-n', l: 'OrderConfirmed', c: 'o' }], s: { notif: 'confirmation logged ✓' } },
+];
+
+const $ = id => document.getElementById(id);
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const PACKET_MS = 1100, READ_MS = 3500;
+let cur = 0, playing = false, timer = null, raf = null;
+
+function renderState(i) {
+  // Replay all state changes up to step i.
+  const st = Object.assign({}, ...STEPS.slice(0, i + 1).map(s => s.s || {}));
+  for (const k of ['client', 'ord', 'outbox', 'oe', 'ie', 'pe', 'inv', 'pay', 'notif']) $('v-' + k).textContent = st[k] ?? '';
+  const s = STEPS[i];
+  document.querySelectorAll('#svg g[id^="n-"]').forEach(g => g.classList.toggle('on', (s.hl || []).includes(g.id)));
+  document.querySelectorAll('#svg g[id^="h-"]').forEach(g => g.classList.toggle('hot', (s.hot || []).includes(g.id)));
+  $('tx').classList.toggle('show', !!s.tx);
+  $('txl').classList.toggle('show', !!s.tx);
+  $('p-step').textContent = `Step ${i + 1} of ${STEPS.length}`;
+  $('p-title').textContent = s.t;
+  $('p-text').innerHTML = s.d;
+  document.querySelectorAll('#dots i').forEach((d, j) => { d.className = j < i ? 'done' : j === i ? 'cur' : ''; });
+  $('b-back').disabled = i === 0;
+  $('b-next').disabled = i === STEPS.length - 1;
+}
+
+function sendDots(dots, done) {
+  cancelAnimationFrame(raf);
+  const pkt = $('pkt');
+  if (!dots || reduceMotion) { pkt.style.opacity = 0; done && done(); return; }
+  const { w, l, c } = dots[0];
+  const path = $(w), len = path.getTotalLength(), t0 = performance.now();
+  $('pkt-dot').style.fill = COLOR[c];
+  $('pkt-lbl').textContent = l;
+  $('pkt-lbl').style.fill = COLOR[c];
+  pkt.style.opacity = 1;
+  const tick = now => {
+    const t = Math.min((now - t0) / PACKET_MS, 1), e = t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    const p = path.getPointAtLength(len * e);
+    pkt.setAttribute('transform', `translate(${p.x},${p.y})`);
+    if (t < 1) raf = requestAnimationFrame(tick);
+    else { setTimeout(() => { pkt.style.opacity = 0; }, 350); done && done(); }
+  };
+  raf = requestAnimationFrame(tick);
+}
+
+function go(i, animate = true) {
+  cur = Math.max(0, Math.min(STEPS.length - 1, i));
+  renderState(cur);
+  sendDots(animate ? STEPS[cur].dots : null);
+  setPlaying(playing); // refreshes the Play/Pause/Replay label (also clears the timer when paused)
+  clearTimeout(timer);
+  if (playing) {
+    if (cur === STEPS.length - 1) return setPlaying(false);
+    timer = setTimeout(() => go(cur + 1), (STEPS[cur].dots ? PACKET_MS : 0) + READ_MS);
+  }
+}
+
+function setPlaying(on) {
+  playing = on;
+  $('b-play').textContent = on ? 'Pause' : (cur === STEPS.length - 1 ? 'Replay' : 'Play');
+  if (!on) clearTimeout(timer);
+}
+
+$('b-play').onclick = () => {
+  if (playing) return setPlaying(false);
+  if (cur === STEPS.length - 1) cur = 0;
+  setPlaying(true); go(cur);
+};
+$('b-next').onclick = () => { setPlaying(false); go(cur + 1); };
+$('b-back').onclick = () => { setPlaying(false); go(cur - 1, false); };
+$('b-restart').onclick = () => { setPlaying(false); go(0, false); };
+addEventListener('keydown', e => {
+  if (e.key === 'ArrowRight') $('b-next').click();
+  else if (e.key === 'ArrowLeft') $('b-back').click();
+  else if (e.key === ' ' && e.target.tagName !== 'BUTTON') { e.preventDefault(); $('b-play').click(); }
+});
+
+STEPS.forEach((_, j) => {
+  const d = document.createElement('i');
+  d.onclick = () => { setPlaying(false); go(j, false); };
+  $('dots').appendChild(d);
+});
+go(0, false);
+</script>
+</body>
+</html>
